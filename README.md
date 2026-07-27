@@ -11,7 +11,7 @@ The code from my video where I try to make an AI from scratch. A neural network,
   - `simple_perceptron.py` — a single perceptron by hand
   - `perceptrons.py` — perceptron that learns to classify points above/below a line
   - `neural_network.py` — first layers + ReLU with numpy
-  - `string_evolution.py` / `string_evolution2.py` — genetic algorithm evolving a target string
+  - `string_evolution.py` — genetic algorithm evolving a target string
   - `rockets.py` — smart rockets evolving toward a target
   - `notes.md` — notes I took while learning
 
