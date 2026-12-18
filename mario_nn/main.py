@@ -245,14 +245,14 @@ def load_top_from_population(path="last_population.npz"):
     return
 
 steps = 2000
-# n = 100
+n = 100
 gen_count = 0
 fitness_history = []
 best_fitness = []
 rolling_avg_fitness = []
-# elements = create_population(n)
+elements = create_population(n)
 # elements = [load_top_from_population()]
-elements = load_population()
+#elements = load_population()
 start_time = time.time()
 duration = 24 * 60 * 60
 
