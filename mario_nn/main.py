@@ -94,12 +94,15 @@ def clone_network(e):
     child.output_biases = e.output_biases.copy()
     return child
 
-def generate_mating_pool():
+def generate_mating_pool(elements):
     mating_pool = []
     for e in elements:
         n = floor(e.fitness / 10)
         for _ in range(n):
             mating_pool.append(e)
+
+    if not mating_pool: ## nobody scored 10 or more, so give everyone an equal chance
+        mating_pool = list(elements)
 
     print(len(mating_pool))
     return mating_pool
@@ -242,7 +245,7 @@ def load_top_from_population(path="last_population.npz"):
     e.hidden_layer_weights = data["hidden_layer_weights"][idx]
     e.output_biases = data["output_biases"][idx]
     e.fitness = 0
-    return
+    return e
 
 steps = 2000
 n = 100
@@ -261,11 +264,12 @@ while time.time() - start_time < duration:
     best = max(e.fitness for e in elements)
     fitness_history.append(best)
     print(f"gen: {gen_count} | best fitness: {best}")
-    mating_pool = generate_mating_pool()
+
+    if (gen_count + 1) % 10 == 0: ## save before breeding, while the fitness scores still exist
+        save_best(elements)
+        save_population(elements)
+
+    mating_pool = generate_mating_pool(elements)
     elements, n_of_elites = breed_new_pop(n, mating_pool, elements)
     mutate_population(elements, n_of_elites)
     gen_count += 1
-
-    if gen_count % 10 == 0:
-        save_best(elements)
-        save_population(elements)
