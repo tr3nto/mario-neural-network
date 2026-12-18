@@ -1,17 +1,14 @@
-from gym_super_mario_bros.actions import COMPLEX_MOVEMENT
 import numpy as np
 import cv2
 import random
-from math import *
+import math
+import os
 import time
-from gym_mario import *
+from gym_mario import FRAME_SHAPE, tile, init_worker, play_games
 import multiprocessing
-import copy
 
 class Element:
     def __init__(self, number_of_inputs, number_of_neurons):
-        self.game = Game()
-        self.obstacle_grid = None
         self.input = 0 ##initial input is nothing, after each step we will start generating inputs
 
         ## Create weights and biases for neurnal net
@@ -37,9 +34,15 @@ class Element:
         self.input = np.argmax(self.output) ##look at the index position of the highest number
         # print(grid)
 
-    def measure_fitness(self):
-        # print(self.game.info)
-        self.fitness += self.game.reward
+    def think(self, obstacle_grid): ## FEED obstacle grid to the neural network. Generate the next button press.
+        self.forward(obstacle_grid.flatten(), self.weights, self.biases)
+        self.activation_ReLU(self.output)
+        self.forward(self.output, self.hidden_layer_weights, self.output_biases)
+        # print(self.output)
+        self.generate_game_input()
+
+    def measure_fitness(self, reward):
+        self.fitness += reward
 
     def breed(self, partner):
         child = Element(208,12)
@@ -76,10 +79,6 @@ class Element:
             
     
 
-    # def terminate_if_dumb(self):
-    #     if self.fitness < 0:
-    #         self.game.done = True
-
 def create_population(n):
     elements = []
     for _ in range(n):
@@ -97,7 +96,7 @@ def clone_network(e):
 def generate_mating_pool(elements):
     mating_pool = []
     for e in elements:
-        n = floor(e.fitness / 10)
+        n = math.floor(e.fitness / 10)
         for _ in range(n):
             mating_pool.append(e)
 
@@ -143,25 +142,23 @@ def mutate_population(population, n_of_elites):
                 if random.random() < 0.1:
                     e.output_biases[i][j] += random.uniform(-0.05, 0.05)
     
-def train(elements, show_all_games, steps, gen_count):
+def train(pool, workers, elements, frames, live_fitness, show_all_games, steps, gen_count, fitness_history):
+    live_fitness[:] = 0
+
+    ## split the population into one group per worker, each group plays its games side by side
+    groups = np.array_split(np.arange(len(elements)), workers)
+    tasks = [(int(g[0]), [elements[i] for i in g], steps, show_all_games) for g in groups]
+    job = pool.map_async(play_games, tasks, chunksize=1)
+
     cols = math.ceil(math.sqrt(len(elements)))
-    for step in range(steps):
-        obst_grids, frames = step_games_and_return_obstacles(elements, show_all_games)
+    while show_all_games and not job.ready():
+        leader_idx = int(np.argmax(live_fitness))
+        render_with_feature(list(frames), cols, frames[leader_idx], fitness_history, gen_count)
+        job.wait(0.05)
 
-        for i, e in enumerate(elements): ## FEED obstacle grdis to neural networks. Generate outputs.
-            e.obstacle_grid = obst_grids[i].flatten()
-            e.forward(e.obstacle_grid, e.weights, e.biases)
-            e.activation_ReLU(e.output)
-            e.forward(e.output, e.hidden_layer_weights, e.output_biases)
-            # print(e.output)
-            e.generate_game_input()
-            e.measure_fitness()
-        
-        if show_all_games: #and step % 10 == 0:
-            leader_idx = max(range(len(elements)), key=lambda k: elements[k].fitness)
-            render_with_feature(frames, cols, frames[leader_idx], fitness_history, gen_count)
-
-    close_games(elements,show_all_games)
+    scores = [score for group in job.get() for score in group]
+    for e, score in zip(elements, scores):
+        e.fitness = score
 
 def draw_fitness_graph(history, w, h):
     graph = np.full((h, w, 3), 30, dtype=np.uint8)
@@ -247,29 +244,46 @@ def load_top_from_population(path="last_population.npz"):
     e.fitness = 0
     return e
 
-steps = 2000
-n = 100
-gen_count = 0
-fitness_history = []
-best_fitness = []
-rolling_avg_fitness = []
-elements = create_population(n)
-# elements = [load_top_from_population()]
-#elements = load_population()
-start_time = time.time()
-duration = 24 * 60 * 60
+def main():
+    steps = 2000
+    n = 100
+    show_all_games = True
+    gen_count = 0
+    fitness_history = []
+    elements = create_population(n)
+    # elements = [load_top_from_population()]
+    #elements = load_population()
+    start_time = time.time()
+    duration = 24 * 60 * 60
 
-while time.time() - start_time < duration:
-    train(elements=elements,show_all_games=True,steps=steps, gen_count=gen_count)
-    best = max(e.fitness for e in elements)
-    fitness_history.append(best)
-    print(f"gen: {gen_count} | best fitness: {best}")
+    ## one process per CPU thread, leaving one free to draw the window
+    workers = max(1, min(len(elements), (os.cpu_count() or 2) - 1))
 
-    if (gen_count + 1) % 10 == 0: ## save before breeding, while the fitness scores still exist
-        save_best(elements)
-        save_population(elements)
+    ## memory shared with the workers: they write game screens and scores, we read them to draw
+    frame_buffer = multiprocessing.RawArray("B", len(elements) * math.prod(FRAME_SHAPE))
+    fitness_buffer = multiprocessing.RawArray("d", len(elements))
+    frames = np.frombuffer(frame_buffer, dtype=np.uint8).reshape(-1, *FRAME_SHAPE)
+    live_fitness = np.frombuffer(fitness_buffer)
 
-    mating_pool = generate_mating_pool(elements)
-    elements, n_of_elites = breed_new_pop(n, mating_pool, elements)
-    mutate_population(elements, n_of_elites)
-    gen_count += 1
+    with multiprocessing.Pool(workers, initializer=init_worker, initargs=(frame_buffer, fitness_buffer)) as pool:
+        while time.time() - start_time < duration:
+            gen_start = time.time()
+            train(pool, workers, elements, frames, live_fitness, show_all_games, steps, gen_count, fitness_history)
+            best = max(e.fitness for e in elements)
+            fitness_history.append(best)
+            print(f"gen: {gen_count} | best fitness: {best} | {time.time() - gen_start:.1f}s")
+
+            if (gen_count + 1) % 10 == 0: ## save before breeding, while the fitness scores still exist
+                save_best(elements)
+                save_population(elements)
+
+            mating_pool = generate_mating_pool(elements)
+            elements, n_of_elites = breed_new_pop(n, mating_pool, elements)
+            mutate_population(elements, n_of_elites)
+            gen_count += 1
+
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__": ## worker processes import this file, so training only starts when run directly
+    main()

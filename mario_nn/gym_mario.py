@@ -5,7 +5,10 @@ import numpy as np
 import cv2
 import random
 import math
+import signal
 import time
+
+FRAME_SHAPE = (240, 256, 3) ## height, width, colour of one NES screen
 
 class Game:
     def __init__(self):
@@ -70,23 +73,41 @@ def tile(frames, cols):
     rows = [np.hstack(padded[i:i+cols]) for i in range(0, len(padded), cols)]
     return np.vstack(rows)
 
-def step_games_and_return_obstacles(elements, show_all_games):
-    obst_grids = []
-    frames = []
-    for e in elements:
-        if e.game.done:
-            e.game.state, e.game.info = e.game.env.reset()
-            e.game.done = False
-        print(e.game.info)
-        action = e.input
-        e.game.state, e.game.reward, e.game.terminated, e.game.truncated, e.game.info = e.game.env.step(action)
-        e.game.done = e.game.terminated or e.game.truncated
-        e.game.grid = e.game.get_grid()
-        obst_grids.append(e.game.grid)
-        if show_all_games:
-            frames.append(e.game.env.render())
-    # time.sleep(0.1)
-    return obst_grids, frames
+## ---- everything below up to render_games runs inside the worker processes ----
+
+_games = [] ## emulators are slow to create, so each worker keeps its own and reuses them
+_frames = None
+_fitness = None
+
+def init_worker(frame_buffer, fitness_buffer):
+    global _frames, _fitness
+    signal.signal(signal.SIGINT, signal.SIG_IGN) ## let the main process handle Ctrl+C
+    _frames = np.frombuffer(frame_buffer, dtype=np.uint8).reshape(-1, *FRAME_SHAPE)
+    _fitness = np.frombuffer(fitness_buffer)
+
+def play_games(task):
+    first_index, players, steps, show_all_games = task
+    while len(_games) < len(players):
+        _games.append(Game())
+    games = _games[:len(players)]
+    for game in games:
+        game.done = True ## start every player from a fresh reset
+
+    for _ in range(steps):
+        for i, (game, player) in enumerate(zip(games, players), first_index):
+            if game.done:
+                game.state, game.info = game.env.reset()
+                game.done = False
+            game.state, game.reward, game.terminated, game.truncated, game.info = game.env.step(player.input)
+            game.done = game.terminated or game.truncated
+            game.grid = game.get_grid()
+            player.think(game.grid)
+            player.measure_fitness(game.reward)
+            _fitness[i] = player.fitness
+            if show_all_games:
+                _frames[i] = game.env.render()
+
+    return [player.fitness for player in players]
 
 def render_games(frames, cols, gen_count):
     screen = tile(frames, cols=cols)
@@ -95,12 +116,6 @@ def render_games(frames, cols, gen_count):
     cv2.putText(screen, f"GEN {gen_count}", (10, screen_height - 15), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 2, cv2.LINE_AA)
     cv2.imshow('Like and Subscribe', screen)
     cv2.waitKey(1)
-
-def close_games(elements, show_all_games):
-    for e in elements:
-        e.game.env.close()
-    if show_all_games:
-        cv2.destroyAllWindows()
 
 
 
